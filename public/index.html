@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WhatsApp Baileys Server - إدارة الجلسات</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <script src="https://cdn.socket.io/4.7.4/socket.io.min.js"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@300;400;500;600;700&display=swap');
+        
+        * {
+            font-family: 'Cairo', sans-serif;
+        }
+        
+        .whatsapp-green {
+            background-color: #25D366;
+        }
+        
+        .whatsapp-dark-green {
+            background-color: #128C7E;
+        }
+        
+        .whatsapp-light-green {
+            background-color: #DCF8C6;
+        }
+        
+        .whatsapp-gray {
+            background-color: #F0F0F0;
+        }
+        
+        .chat-bubble {
+            max-width: 70%;
+            word-wrap: break-word;
+        }
+        
+        .qr-container {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        }
+        
+        .session-card {
+            transition: all 0.3s ease;
+            border: 2px solid transparent;
+        }
+        
+        .session-card:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 25px rgba(0,0,0,0.1);
+        }
+        
+        .session-card.connected {
+            border-color: #25D366;
+            background: linear-gradient(135deg, #25D366 0%, #128C7E 100%);
+            color: white;
+        }
+        
+        .session-card.connecting {
+            border-color: #FFA500;
+            background: linear-gradient(135deg, #FFA500 0%, #FF8C00 100%);
+            color: white;
+        }
+        
+        .session-card.disconnected {
+            border-color: #FF6B6B;
+            background: linear-gradient(135deg, #FF6B6B 0%, #EE5A52 100%);
+            color: white;
+        }
+        
+        .loading-spinner {
+            border: 3px solid #f3f3f3;
+            border-top: 3px solid #25D366;
+            border-radius: 50%;
+            width: 30px;
+            height: 30px;
+            animation: spin 1s linear infinite;
+        }
+        
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        
+        .fade-in {
+            animation: fadeIn 0.5s ease-in;
+        }
+        
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(20px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        
+        .pulse {
+            animation: pulse 2s infinite;
+        }
+        
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+    </style>
+</head>
+<body class="bg-gray-50 min-h-screen">
+    <div id="app">
+        <!-- Login Modal -->
+        <div v-if="!isAuthenticated" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+            <div class="bg-white rounded-lg p-8 max-w-md w-full mx-4 fade-in">
+                <div class="text-center mb-6">
+                    <i class="fab fa-whatsapp text-6xl text-green-500 mb-4"></i>
+                    <h2 class="text-2xl font-bold text-gray-800">تسجيل الدخول</h2>
+                    <p class="text-gray-600 mt-2">أدخل كلمة المرور للوصول إلى لوحة التحكم</p>
+                </div>
+                
+                <form @submit.prevent="login">
+                    <div class="mb-4">
+                        <label class="block text-gray-700 text-sm font-bold mb-2">كلمة المرور</label>
+                        <input 
+                            type="password" 
+                            v-model="password" 
+                            class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:border-green-500"
+                            placeholder="أدخل كلمة المرور"
+                            required
+                        >
+                    </div>
+                    
+                    <button 
+                        type="submit" 
+                        :disabled="isLoading"
+                        class="w-full whatsapp-green text-white py-2 px-4 rounded-lg hover:bg-green-600 transition duration-200 flex items-center justify-center"
+                    >
+                        <div v-if="isLoading" class="loading-spinner ml-2"></div>
+                        {{ isLoading ? 'جاري التحقق...' : 'دخول' }}
+                    </button>
+                    
+                    <div v-if="loginError" class="mt-4 text-red-500 text-sm text-center">
+                        {{ loginError }}
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- Main App -->
+        <div v-if="isAuthenticated" class="min-h-screen">
+            <!-- Header -->
+            <header class="whatsapp-dark-green text-white shadow-lg">
+                <div class="container mx-auto px-4 py-4">
+                    <div class="flex items-center justify-between">
+                        <div class="flex items-center space-x-4 space-x-reverse">
+                            <i class="fab fa-whatsapp text-3xl"></i>
+                            <div>
+                                <h1 class="text-xl font-bold">WhatsApp Baileys Server</h1>
+                                <p class="text-green-200 text-sm">إدارة جلسات الواتساب</p>
+                            </div>
+                        </div>
+                        
+                        <div class="flex items-center space-x-4 space-x-reverse">
+                            <div class="text-sm">
+                                <span class="text-green-200">الجلسات النشطة:</span>
+                                <span class="font-bold">{{ connectedSessions }}</span>
+                            </div>
+                            <button 
+                                @click="logout" 
+                                class="bg-red-500 hover:bg-red-600 px-4 py-2 rounded-lg transition duration-200"
+                            >
+                                <i class="fas fa-sign-out-alt ml-2"></i>
+                                خروج
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </header>
+
+            <!-- Main Content -->
+            <main class="container mx-auto px-4 py-8">
+                <!-- Create Session Section -->
+                <div class="bg-white rounded-lg shadow-lg p-6 mb-8 fade-in">
+                    <h2 class="text-xl font-bold text-gray-800 mb-4 flex items-center">
+                        <i class="fas fa-plus-circle text-green-500 ml-2"></i>
+                        إنشاء جلسة جديدة
+                    </h2>
+                    
+                    <div class="flex space-x-4 space-x-reverse">
+                        <input 
+                            type="text" 
+                            v-model="newSessionId" 
+                            placeholder="معرف الجلسة (مثال: session1)"
+                            class="flex-1 px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:border-green-500"
+                        >
+                        <button 
+                            @click="createSession" 
+                            :disabled="!newSessionId || isCreating"
+                            class="whatsapp-green text-white px-6 py-2 rounded-lg hover:bg-green-600 transition duration-200 flex items-center disabled:opacity-50"
+                        >
+                            <div v-if="isCreating" class="loading-spinner ml-2"></div>
+                            <i v-else class="fas fa-plus ml-2"></i>
+                            {{ isCreating ? 'جاري الإنشاء...' : 'إنشاء جلسة' }}
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Navigation Tabs -->
+                <div class="bg-white rounded-lg shadow-lg mb-8 fade-in">
+                    <div class="border-b border-gray-200">
+                        <nav class="flex space-x-8 space-x-reverse px-6">
+                            <button 
+                                @click="activeTab = 'messages'"
+                                :class="['py-4 px-2 border-b-2 font-medium text-sm transition-colors', activeTab === 'messages' ? 'border-blue-500 text-blue-600' : 'border-transparent text-gray-500 hover:text-gray-700']"
+                            >
+                                <i class="fas fa-paper-plane ml-2"></i>
+                                إرسال رسالة
+                            </button>
+                            <button 
+                                @click="activeTab = 'api-docs'"
+                                :class="['py-4 px-2 border-b-2 font-medium text-sm transition-colors', activeTab === 'api-docs' ? 'border-blue-500 text-blue-600' : 'border-transparent text-gray-500 hover:text-gray-700']"
+                            >
+                                <i class="fas fa-code ml-2"></i>
+                                توثيق API
+                            </button>
+                        </nav>
+                    </div>
+                </div>
+
+                <!-- Send Message Section -->
+                <div v-if="activeTab === 'messages'" class="bg-white rounded-lg shadow-lg p-6 mb-8 fade-in">
+                    <h2 class="text-xl font-bold text-gray-800 mb-4 flex items-center">
+                        <i class="fas fa-paper-plane text-blue-500 ml-2"></i>
+                        إرسال رسالة
+                    </h2>
+                    
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+                        <!-- Session Selection -->
+                        <div>
+                            <label class="block text-gray-700 text-sm font-bold mb-2">اختر الجلسة</label>
+                            <select 
+                                v-model="selectedSessionForMessage" 
+                                class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:border-blue-500"
+                            >
+                                <option value="">اختر جلسة متصلة</option>
+                                <option 
+                                    v-for="(session, sessionId) in connectedSessionsOnly" 
+                                    :key="sessionId" 
+                                    :value="sessionId"
+                                >
+                                    {{ sessionId }} - {{ session.user ? session.user.name || session.user.id : 'غير معروف' }}
+                                </option>
+                            </select>
+                        </div>
+                        
+                        <!-- Phone Number -->
+                        <div>
+                            <label class="block text-gray-700 text-sm font-bold mb-2">رقم الهاتف</label>
+                            <input 
+                                type="text" 
+                                v-model="messageData.phoneNumber" 
+                                placeholder="966501234567 (بدون +)"
+                                class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:border-blue-500"
+                            >
+                        </div>
+                    </div>
+                    
+                    <!-- Message Text -->
+                    <div class="mb-4">
+                        <label class="block text-gray-700 text-sm font-bold mb-2">نص الرسالة</label>
+                        <textarea 
+                            v-model="messageData.message" 
+                            placeholder="اكتب رسالتك هنا..."
+                            rows="4"
+                            class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:border-blue-500 resize-none"
+                        ></textarea>
+                    </div>
+                    
+                    <!-- Send Button -->
+                    <div class="flex justify-end">
+                        <button 
+                            @click="sendMessage" 
+                            :disabled="!selectedSessionForMessage || !messageData.phoneNumber || !messageData.message || isSendingMessage"
+                            class="bg-blue-500 text-white px-6 py-2 rounded-lg hover:bg-blue-600 transition duration-200 flex items-center disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                            <div v-if="isSendingMessage" class="loading-spinner ml-2"></div>
+                            <i v-else class="fas fa-paper-plane ml-2"></i>
+                            {{ isSendingMessage ? 'جاري الإرسال...' : 'إرسال الرسالة' }}
+                        </button>
+                    </div>
+                </div>
+
+                <!-- API Documentation Section -->
+                <div v-if="activeTab === 'api-docs'" class="bg-white rounded-lg shadow-lg p-6 mb-8 fade-in">
+                    <h2 class="text-xl font-bold text-gray-800 mb-6 flex items-center">
+                        <i class="fas fa-code text-purple-500 ml-2"></i>
+                        توثيق API
+                    </h2>
+                    
+                    <div class="space-y-6">
+                        <!-- Base URL -->
+                        <div class="bg-gray-50 p-4 rounded-lg">
+                            <h3 class="font-bold text-lg mb-2">Base URL</h3>
+                            <code class="bg-gray-800 text-green-400 px-3 py-1 rounded text-sm">{{ baseUrl }}</code>
+                        </div>
+                        
+                        <!-- Authentication -->
+                        <div class="bg-blue-50 p-4 rounded-lg">
+                            <h3 class="font-bold text-lg mb-2 text-blue-800">المصادقة</h3>
+                            <p class="text-blue-700 mb-2">جميع الطلبات تتطلب رأس المصادقة التالي:</p>
+                            <code class="bg-gray-800 text-green-400 px-3 py-1 rounded text-sm block">Authorization: Bearer YOUR_API_TOKEN</code>
+                        </div>
+                        
+                        <!-- Endpoints -->
+                        <div class="space-y-4">
+                            <!-- Sessions Endpoints -->
+                            <div class="border border-gray-200 rounded-lg p-4">
+                                <h3 class="font-bold text-lg mb-4 text-green-600">إدارة الجلسات</h3>
+                                
+                                <!-- Get All Sessions -->
+                                <div class="mb-4 p-3 bg-gray-50 rounded">
+                                    <div class="flex items-center mb-2">
+                                        <span class="bg-blue-500 text-white px-2 py-1 rounded text-xs font-bold ml-2">GET</span>
+                                        <code class="text-sm">/api/sessions</code>
+                                    </div>
+                                    <p class="text-sm text-gray-600 mb-2">الحصول على جميع الجلسات</p>
+                                    <div class="bg-gray-800 text-green-400 p-2 rounded text-xs overflow-x-auto">
+                                        <pre>{
+  "success": true,
+  "sessions": {
+    "session1": {
+      "state": "connected",
+      "user": {
+        "id": "966501234567",
+        "name": "اسم المستخدم"
+      }
+    }
+  }
+}</pre>
+                                    </div>
+                                </div>
+                                
+                                <!-- Create Session -->
+                                <div class="mb-4 p-3 bg-gray-50 rounded">
+                                    <div class="flex items-center mb-2">
+                                        <span class="bg-green-500 text-white px-2 py-1 rounded text-xs font-bold ml-2">POST</span>
+                                        <code class="text-sm">/api/sessions</code>
+                                    </div>
+                                    <p class="text-sm text-gray-600 mb-2">إنشاء جلسة جديدة</p>
+                                    <div class="mb-2">
+                                        <strong class="text-xs">Body:</strong>
+                                        <div class="bg-gray-800 text-green-400 p-2 rounded text-xs overflow-x-auto">
+                                            <pre>{
+  "sessionId": "session1"
+}</pre>
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <strong class="text-xs">Response:</strong>
+                                        <div class="bg-gray-800 text-green-400 p-2 rounded text-xs overflow-x-auto">
+                                            <pre>{
+  "success": true,
+  "message": "Session created successfully",
+  "qrCode": "data:image/png;base64,..."
+}</pre>
+                                        </div>
+                                    </div>
+                                </div>
+                                
+                                <!-- Delete Session -->
+                                <div class="mb-4 p-3 bg-gray-50 rounded">
+                                    <div class="flex items-center mb-2">
+                                        <span class="bg-red-500 text-white px-2 py-1 rounded text-xs font-bold ml-2">DELETE</span>
+                                        <code class="text-sm">/api/sessions/:sessionId</code>
+                                    </div>
+                                    <p class="text-sm text-gray-600 mb-2">حذف جلسة</p>
+                                    <div class="bg-gray-800 text-green-400 p-2 rounded text-xs overflow-x-auto">
+                                        <pre>{
+  "success": true,
+  "message": "Session deleted successfully"
+}</pre>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <!-- Messages Endpoints -->
+                            <div class="border border-gray-200 rounded-lg p-4">
+                                <h3 class="font-bold text-lg mb-4 text-blue-600">إرسال الرسائل</h3>
+                                
+                                <!-- Send Message -->
+                                <div class="mb-4 p-3 bg-gray-50 rounded">
+                                    <div class="flex items-center mb-2">
+                                        <span class="bg-green-500 text-white px-2 py-1 rounded text-xs font-bold ml-2">POST</span>
+                                        <code class="text-sm">/api/sessions/:sessionId/send-message</code>
+                                    </div>
+                                    <p class="text-sm text-gray-600 mb-2">إرسال رسالة نصية</p>
+                                    <div class="mb-2">
+                                        <strong class="text-xs">Body:</strong>
+                                        <div class="bg-gray-800 text-green-400 p-2 rounded text-xs overflow-x-auto">
+                                            <pre>{
+  "phoneNumber": "966501234567",
+  "message": "مرحبا! هذه رسالة تجريبية"
+}</pre>
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <strong class="text-xs">Response:</strong>
+                                        <div class="bg-gray-800 text-green-400 p-2 rounded text-xs overflow-x-auto">
+                                            <pre>{
+  "success": true,
+  "message": "Message sent successfully",
+  "messageId": "3EB0C767D26A2CDAF..."
+}</pre>
+                                        </div>
+                                    </div>
+                                </div>
+                                
+                                <!-- Send Media -->
+                                <div class="mb-4 p-3 bg-gray-50 rounded">
+                                    <div class="flex items-center mb-2">
+                                        <span class="bg-green-500 text-white px-2 py-1 rounded text-xs font-bold ml-2">POST</span>
+                                        <code class="text-sm">/api/sessions/:sessionId/send-media</code>
+                                    </div>
+                                    <p class="text-sm text-gray-600 mb-2">إرسال ملف وسائط</p>
+                                    <div class="mb-2">
+                                        <strong class="text-xs">Form Data:</strong>
+                                        <div class="bg-gray-800 text-green-400 p-2 rounded text-xs overflow-x-auto">
+                                            <pre>phoneNumber: 966501234567
+caption: وصف الصورة (اختياري)
+media: [file]</pre>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            
+
+                        </div>
+                        
+                        <!-- Error Codes -->
+                        <div class="bg-red-50 p-4 rounded-lg">
+                            <h3 class="font-bold text-lg mb-2 text-red-800">رموز الأخطاء</h3>
+                            <div class="space-y-2 text-sm">
+                                <div><code class="bg-red-200 px-2 py-1 rounded">400</code> - طلب غير صحيح</div>
+                                <div><code class="bg-red-200 px-2 py-1 rounded">401</code> - غير مصرح</div>
+                                <div><code class="bg-red-200 px-2 py-1 rounded">404</code> - الجلسة غير موجودة</div>
+                                <div><code class="bg-red-200 px-2 py-1 rounded">500</code> - خطأ في الخادم</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Sessions Grid -->
+                <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                    <div 
+                        v-for="(session, sessionId) in sessions" 
+                        :key="sessionId"
+                        :class="['session-card', session.state, 'bg-white rounded-lg shadow-lg p-6 fade-in']"
+                    >
+                        <!-- Session Header -->
+                        <div class="flex items-center justify-between mb-4">
+                            <div class="flex items-center">
+                                <div :class="['w-3 h-3 rounded-full ml-2', getStatusColor(session.state)]"></div>
+                                <h3 class="font-bold text-lg">{{ sessionId }}</h3>
+                            </div>
+                            
+                            <div class="flex space-x-2 space-x-reverse">
+                                <button 
+                                    @click="refreshSession(sessionId)"
+                                    class="p-2 rounded-lg hover:bg-gray-100 transition duration-200"
+                                    :class="session.state === 'connected' ? 'text-white hover:bg-white hover:bg-opacity-20' : 'text-gray-600'"
+                                >
+                                    <i class="fas fa-sync-alt"></i>
+                                </button>
+                                
+                                <button 
+                                    @click="deleteSession(sessionId)"
+                                    class="p-2 rounded-lg hover:bg-red-100 transition duration-200"
+                                    :class="session.state === 'connected' ? 'text-white hover:bg-red-500' : 'text-red-600'"
+                                >
+                                    <i class="fas fa-trash"></i>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Session Status -->
+                        <div class="mb-4">
+                            <div class="flex items-center justify-between mb-2">
+                                <span class="text-sm font-medium">الحالة:</span>
+                                <span :class="['px-2 py-1 rounded-full text-xs font-bold', getStatusBadgeClass(session.state)]">
+                                    {{ getStatusText(session.state) }}
+                                </span>
+                            </div>
+                            
+                            <div v-if="session.user" class="text-sm">
+                                <div class="flex items-center mb-1">
+                                    <i class="fas fa-user ml-2 text-blue-500"></i>
+                                    <span>{{ session.user.name || session.user.id }}</span>
+                                </div>
+                            </div>
+                            
+                            <div class="text-xs text-gray-500 mt-2">
+                                آخر نشاط: {{ formatDate(session.lastSeen) }}
+                            </div>
+                        </div>
+
+                        <!-- QR Code Section -->
+                        <div v-if="session.state === 'connecting' && qrCodes[sessionId]" class="mb-4">
+                            <div class="qr-container rounded-lg p-4 text-center">
+                                <p class="text-white text-sm mb-3">امسح الكود للاتصال</p>
+                                <img :src="qrCodes[sessionId]" alt="QR Code" class="mx-auto bg-white p-2 rounded-lg">
+                                <div class="mt-3 flex items-center justify-center text-white text-xs">
+                                    <div class="loading-spinner ml-2" style="width: 15px; height: 15px; border-width: 2px;"></div>
+                                    في انتظار المسح...
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Loading State -->
+                        <div v-if="session.state === 'connecting' && !qrCodes[sessionId]" class="text-center py-8">
+                            <div class="loading-spinner mx-auto mb-3"></div>
+                            <p class="text-sm text-gray-600">جاري إنشاء رمز QR...</p>
+                        </div>
+
+                        <!-- Connected State -->
+                        <div v-if="session.state === 'connected'" class="text-center py-4">
+                            <i class="fas fa-check-circle text-4xl text-white mb-3"></i>
+                            <p class="text-white font-medium">متصل بنجاح!</p>
+                        </div>
+
+                        <!-- Disconnected State -->
+                        <div v-if="session.state === 'disconnected'" class="text-center py-4">
+                            <i class="fas fa-exclamation-triangle text-4xl text-white mb-3"></i>
+                            <p class="text-white font-medium">منقطع الاتصال</p>
+                            <button 
+                                @click="reconnectSession(sessionId)"
+                                class="mt-3 bg-white text-red-600 px-4 py-2 rounded-lg hover:bg-gray-100 transition duration-200"
+                            >
+                                إعادة الاتصال
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Empty State -->
+                <div v-if="Object.keys(sessions).length === 0" class="text-center py-16">
+                    <i class="fas fa-mobile-alt text-6xl text-gray-300 mb-4"></i>
+                    <h3 class="text-xl font-bold text-gray-600 mb-2">لا توجد جلسات</h3>
+                    <p class="text-gray-500">ابدأ بإنشاء جلسة جديدة للاتصال بالواتساب</p>
+                </div>
+            </main>
+
+            <!-- Footer -->
+            <footer class="bg-gray-800 text-white py-6 mt-16">
+                <div class="container mx-auto px-4 text-center">
+                    <p class="text-sm">
+                        © 2024 WhatsApp Baileys Server - 
+                        <span class="text-green-400">مدعوم بتقنية Baileys</span>
+                    </p>
+                </div>
+            </footer>
+        </div>
+
+        <!-- Notifications -->
+        <div class="fixed top-4 left-4 z-50 space-y-2">
+            <div 
+                v-for="notification in notifications" 
+                :key="notification.id"
+                :class="['px-4 py-3 rounded-lg shadow-lg text-white fade-in', getNotificationClass(notification.type)]"
+            >
+                <div class="flex items-center">
+                    <i :class="['ml-2', getNotificationIcon(notification.type)]"></i>
+                    {{ notification.message }}
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>
